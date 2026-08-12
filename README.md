@@ -1,5 +1,7 @@
 # SecondLook
 
+![A builder robot asks an owl reviewer to inspect its blueprint with a literal second pair of eyes](assets/second-look-hero.png)
+
 SecondLook lets Codex ask Claude Code for one independent opinion without giving
 the reviewer control of the task.
 
