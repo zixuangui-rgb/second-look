@@ -1,0 +1,6 @@
+interface:
+  display_name: "SecondLook"
+  short_description: "Get an independent Claude Code review"
+  default_prompt: "Use $second-look to review these artifacts and adjudicate every finding."
+policy:
+  allow_implicit_invocation: false

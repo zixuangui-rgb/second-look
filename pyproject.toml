@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "second-look"
+version = "0.1.0"
+description = "A narrow MCP bridge for independent Claude Code reviews"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "SecondLook contributors" }]
+dependencies = []
+
+[project.scripts]
+second-look-mcp = "second_look.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/second_look"]
