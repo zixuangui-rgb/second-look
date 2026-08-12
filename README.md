@@ -1,6 +1,6 @@
 # SecondLook
 
-![Codex hands a blueprint to Claude Code for an independent second look](assets/second-look-hero.png)
+![Codex hands a blueprint to Claude Code for an independent second look](assets/second-look-hero-v3.png)
 
 SecondLook lets Codex ask Claude Code for one independent opinion without giving
 the reviewer control of the task.
