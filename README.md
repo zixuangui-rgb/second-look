@@ -1,6 +1,6 @@
 # SecondLook
 
-![A builder robot asks an owl reviewer to inspect its blueprint with a literal second pair of eyes](assets/second-look-hero.png)
+![Codex hands a blueprint to Claude Code for an independent second look](assets/second-look-hero.png)
 
 SecondLook lets Codex ask Claude Code for one independent opinion without giving
 the reviewer control of the task.
@@ -15,6 +15,10 @@ The first release is deliberately small:
 
 SecondLook is advice, not an approval gate. A completed review does not make the
 work accepted or correct.
+
+SecondLook is an independent project and is not affiliated with or endorsed by
+OpenAI or Anthropic. Codex, Claude, and Claude Code are trademarks of their
+respective owners.
 
 ## How it works
 
