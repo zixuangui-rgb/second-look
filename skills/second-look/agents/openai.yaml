@@ -1,6 +1,12 @@
 interface:
   display_name: "SecondLook"
-  short_description: "Get an independent Claude Code review"
-  default_prompt: "Use $second-look to review these artifacts and adjudicate every finding."
+  short_description: "Get an independent Claude Code perspective"
+  default_prompt: "Use $second-look to review this work and adjudicate the advice."
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "second-look"
+      description: "Runs durable Claude Code review and consultation sessions"
+      transport: "stdio"
 policy:
-  allow_implicit_invocation: false
+  allow_implicit_invocation: true

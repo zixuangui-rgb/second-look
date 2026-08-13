@@ -1,0 +1,33 @@
+{
+  "name": "second-look",
+  "version": "0.2.0",
+  "description": "Independent Claude Code advice for Codex tasks",
+  "author": {
+    "name": "SecondLook contributors"
+  },
+  "homepage": "https://github.com/zixuangui-rgb/second-look",
+  "repository": "https://github.com/zixuangui-rgb/second-look",
+  "keywords": [
+    "codex",
+    "claude-code",
+    "review",
+    "consultation"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "SecondLook",
+    "shortDescription": "Independent Claude Code advice for Codex",
+    "longDescription": "Lets Codex request a focused Claude Code review or consultation, recover interrupted sessions, and independently adjudicate every recommendation.",
+    "developerName": "SecondLook contributors",
+    "category": "Productivity",
+    "capabilities": [
+      "Review",
+      "Consult"
+    ],
+    "defaultPrompt": [
+      "Review this implementation before I ship it.",
+      "Help me choose between these two approaches."
+    ]
+  }
+}

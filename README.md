@@ -2,44 +2,47 @@
 
 ![Codex hands a blueprint to Claude Code for an independent second look](assets/second-look-hero-v3.png)
 
-SecondLook lets Codex ask Claude Code for one independent opinion without giving
-the reviewer control of the task.
+SecondLook lets Codex ask Claude Code for an independent review or consultation,
+then decide what to do with the advice.
 
-The first release is deliberately small:
+Claude runs in the real project directory with its normal tools, Plan mode,
+Opus, and maximum effort. It can inspect the workspace and research the web, but
+it does not edit the project. Codex remains the executor and adjudicates each
+recommendation as `adopt`, `adapt`, `reject`, or `defer`.
 
-- explicit `$second-look` Skill activation only;
-- one fresh Claude Opus review at maximum effort;
-- no Claude tools, repository access, edits, or saved session;
-- an unchanged reviewer response followed by Codex's own
-  `adopt` / `adapt` / `reject` / `defer` decisions.
+SecondLook is advice, not an approval gate. It is an independent project and is
+not affiliated with or endorsed by OpenAI or Anthropic. Codex, Claude, and
+Claude Code are trademarks of their respective owners.
 
-SecondLook is advice, not an approval gate. A completed review does not make the
-work accepted or correct.
+## What changed in v0.2
 
-SecondLook is an independent project and is not affiliated with or endorsed by
-OpenAI or Anthropic. Codex, Claude, and Claude Code are trademarks of their
-respective owners.
+- `review` for existing work and `consult` for open decisions;
+- durable SQLite receipts instead of in-memory jobs;
+- idempotent submission with a caller-provided `invocation_id`;
+- a detached worker that survives MCP restarts;
+- small status responses and chunked answer reads;
+- exact Claude session continuation, automatically capped at three resumes;
+- a bundled Codex plugin and a zero-cost `second-look-doctor` command.
 
-## How it works
+## Flow
 
-1. Codex gathers a neutral, self-contained packet of exact artifact content.
-2. The MCP server starts Claude Code in safe mode inside an empty temporary
-   directory and sends the packet over standard input.
-3. Codex polls the in-memory job, verifies the returned evidence, and decides
-   how to handle each finding.
+```text
+Codex → invoke → durable receipt → detached Claude Code worker
+              ↘ status                    ↓
+               read ← sealed answer ← same-session recovery (at most 3)
+```
 
-The server writes none of the prompts, results, jobs, or Claude sessions to
-disk. It keeps only the eight most recent terminal jobs in memory, and all jobs
-are lost if the MCP server restarts. Material still passes through Claude Code
-and its configured model provider; do not submit secrets or data you are not
-allowed to share.
+The initial turn uses a generated `--session-id`; continuation uses that exact
+ID with `--resume`. SecondLook never uses the ambiguous `--continue` flag. A
+completed answer is sealed once and can be read again without another model
+call. Repeating the same invocation ID and request returns the original receipt.
 
 ## Requirements
 
 - Python 3.11 or newer
-- Claude Code with a working login and support for `--effort max`
+- Claude Code with a working login
 - Codex Desktop or Codex CLI
-- macOS or Linux (Windows is not supported in v0.1)
+- macOS or Linux
 
 ## Install for development
 
@@ -51,45 +54,60 @@ ln -s "$PWD/skills/second-look" ~/.agents/skills/second-look
 codex mcp add second-look --env "PYTHONPATH=$PWD/src" -- python3 -m second_look.server
 ```
 
-If either destination already exists, inspect it instead of overwriting it.
-This is a source-checkout development install: do not move the clone while the
-MCP entry points at it. Restart Codex after installing, then invoke the skill
-explicitly.
+Restart Codex and use a new task after installation. For the bundled plugin,
+install this repository from a local marketplace; the manifest packages the
+Skill and STDIO MCP together.
 
-The Skill cannot prevent another authorized client from calling the MCP
-directly. Keep approval enabled for the actual data-transfer boundary:
+Run a zero-cost local diagnostic:
 
-```toml
-[mcp_servers.second-look.tools.review_start]
-approval_mode = "prompt"
-```
-
-That prompt should show before `review_start` sends selected material to Claude.
-
-```text
-Use $second-look to review this migration plan for irreversible failure modes.
+```bash
+PYTHONPATH=src python3 -m second_look.doctor
 ```
 
 ## MCP tools
 
-- `review_start`: validates a structured review packet and starts one job.
-- `review_status`: polls the in-memory job, optionally waiting up to 30 seconds.
-- `review_cancel`: cancels the job and terminates its Claude process group.
+- `invoke`: start or retrieve an idempotent review/consultation receipt.
+- `status`: read small durable state and result metadata.
+- `read`: retrieve the sealed JSON answer in character-safe chunks.
+- `cancel`: request idempotent cancellation.
 
-Model, effort, tools, system prompt, and working directory cannot be overridden
-by callers. The transport fixes them to the review-only policy.
+`invoke` accepts:
 
-Operational limits can be changed with:
+- `invocation_id`: a stable key generated once by Codex;
+- `mode`: `review` or `consult`;
+- `stance`: `balanced` or `adversarial`;
+- `objective`, `question`, and optional `constraints`;
+- `cwd`: the absolute project directory Claude may inspect;
+- `materials`: inline text or file paths.
 
+Text and path materials are hashed and copied into a private receipt snapshot.
+Claude may also inspect relevant files under the supplied project directory.
+Do not submit secrets, personal data, or material you are not allowed to share.
+
+## Persistence and limits
+
+Receipts live under `~/.local/state/second-look` by default, or
+`SECOND_LOOK_DATA_DIR` when set. Directories use mode `0700` and files use
+`0600`. Each receipt stores its request, material snapshots, attempt output,
+errors, and final answer. Claude Code also persists its session transcript so
+the same conversation can resume. Codex, Claude Code, and the configured model
+provider may have their own retention policies.
+
+Configuration:
+
+- `SECOND_LOOK_DATA_DIR`
 - `SECOND_LOOK_TIMEOUT_SECONDS` (default `900`)
-- `SECOND_LOOK_MAX_INPUT_BYTES` (default `1000000`)
+- `SECOND_LOOK_MAX_INPUT_BYTES` (default `2000000`)
 - `SECOND_LOOK_CLAUDE_BIN` (default `claude`)
 
-Oversized packets are rejected, never truncated.
+Plan mode is a Claude Code permission policy, not an operating-system sandbox.
+The current implementation intentionally favors a capable reviewer over a
+packet-only sandbox.
 
 ## Test
 
 ```bash
 python3 -m unittest discover -s tests -v
 python3 /path/to/skill-creator/scripts/quick_validate.py skills/second-look
+python3 /path/to/plugin-creator/scripts/validate_plugin.py .
 ```

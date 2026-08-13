@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "second-look": {
+      "command": "python3",
+      "args": [
+        "-m",
+        "second_look.server"
+      ],
+      "cwd": ".",
+      "env": {
+        "PYTHONPATH": "./src"
+      }
+    }
+  }
+}
