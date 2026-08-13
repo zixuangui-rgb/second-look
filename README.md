@@ -1,50 +1,64 @@
 # SecondLook
 
-![Codex hands a blueprint to Claude Code for an independent second look](assets/second-look-hero-v3.png)
+[English](README_EN.md)
 
-SecondLook lets Codex ask Claude Code for an independent review or consultation,
-then decide what to do with the advice.
+![Codex 将方案交给 Claude Code 独立审阅](assets/second-look-hero-v3.png)
 
-Claude runs in the real project directory with its normal tools, Plan mode,
-Opus, and maximum effort. It can inspect the workspace and research the web, but
-it does not edit the project. Codex remains the executor and adjudicates each
-recommendation as `adopt`, `adapt`, `reject`, or `defer`.
+**Codex 负责执行，Claude Code 提供第二意见。**
 
-SecondLook is advice, not an approval gate. It is an independent project and is
-not affiliated with or endorsed by OpenAI or Anthropic. Codex, Claude, and
-Claude Code are trademarks of their respective owners.
+遇到复杂实现、重要决策或不确定判断时，Codex 可以请 Claude Code 提供独立意见，再核验证据并自行决定是否采纳。Claude Code 只给建议，不接管任务。
 
-## What changed in v0.2
+## 它能做什么
 
-- `review` for existing work and `consult` for open decisions;
-- durable SQLite receipts instead of in-memory jobs;
-- idempotent submission with a caller-provided `invocation_id`;
-- a detached worker that survives MCP restarts;
-- small status responses and chunked answer reads;
-- exact Claude session continuation, automatically capped at three resumes;
-- a bundled Codex plugin and a zero-cost `second-look-doctor` command.
+- `review`：审阅已有成果。
+- `consult`：在决策前比较方案与风险。
 
-## Flow
+审阅风格可选 `balanced`（综合分析）或 `adversarial`（重点寻找漏洞和反例）。
+
+Claude Code 会在项目目录中运行，可读取文件、使用工具并搜索网页；它固定使用 Opus、最高推理强度和 Plan mode。Codex 会核验每条建议并作出判断：
+
+- `adopt`：采纳；
+- `adapt`：认同问题，但调整解决方式；
+- `reject`：不采纳；
+- `defer`：等待更多证据或用户决定。
+
+## 如何使用
+
+安装后，直接在 Codex 中说：
 
 ```text
-Codex → invoke → durable receipt → detached Claude Code worker
-              ↘ status                    ↓
-               read ← sealed answer ← same-session recovery (at most 3)
+使用 $second-look 审查当前实现，重点检查并发和异常恢复。
 ```
 
-The initial turn uses a generated `--session-id`; continuation uses that exact
-ID with `--resume`. SecondLook never uses the ambiguous `--continue` flag. A
-completed answer is sealed once and can be read again without another model
-call. Repeating the same invocation ID and request returns the original receipt.
+也可以请求方案咨询：
 
-## Requirements
+```text
+使用 $second-look 比较方案 A 和方案 B，重点考虑开发成本和长期维护。
+```
 
-- Python 3.11 or newer
-- Claude Code with a working login
-- Codex Desktop or Codex CLI
-- macOS or Linux
+或者进行更严格的对抗式审阅：
 
-## Install for development
+```text
+使用 $second-look 进行 adversarial review，寻找最严重的反例和失败场景。
+```
+
+对于存在真实不确定性的重要任务，Codex 也可以自动使用 SecondLook；普通编辑、确定性检查和简单问题不会触发它。
+
+## 工作流程
+
+```text
+Codex 整理问题
+      ↓
+Claude Code 独立审阅
+      ↓
+Codex 核验证据并决定是否采纳
+```
+
+任务状态和结果会持久保存。遇到可恢复的失败或无效返回时，SecondLook 会在同一会话中最多续接三次。长结果会分块读取，避免单次响应过长。
+
+## 安装
+
+要求：Python 3.11+、已登录的 Claude Code，以及 Codex Desktop 或 Codex CLI。支持 macOS 和 Linux。
 
 ```bash
 git clone https://github.com/zixuangui-rgb/second-look.git
@@ -54,60 +68,30 @@ ln -s "$PWD/skills/second-look" ~/.agents/skills/second-look
 codex mcp add second-look --env "PYTHONPATH=$PWD/src" -- python3 -m second_look.server
 ```
 
-Restart Codex and use a new task after installation. For the bundled plugin,
-install this repository from a local marketplace; the manifest packages the
-Skill and STDIO MCP together.
+安装后重启 Codex，并新建一个任务。
 
-Run a zero-cost local diagnostic:
+检查安装状态：
 
 ```bash
 PYTHONPATH=src python3 -m second_look.doctor
 ```
 
-## MCP tools
+## 设计原则
 
-- `invoke`: start or retrieve an idempotent review/consultation receipt.
-- `status`: read small durable state and result metadata.
-- `read`: retrieve the sealed JSON answer in character-safe chunks.
-- `cancel`: request idempotent cancellation.
+- Claude Code 是顾问，不是审批者。
+- Codex 保留执行权和最终判断权。
+- 相同内容使用同一 `invocation_id` 重试时，会复用原任务。
+- MCP 重启不会中断已启动的审阅；重启后仍可查询状态和结果。
+- 不要提交密钥、个人信息或无权分享的材料。
 
-`invoke` accepts:
+Plan mode 只限制 Claude Code 的操作权限，不等同于操作系统级沙箱。
 
-- `invocation_id`: a stable key generated once by Codex;
-- `mode`: `review` or `consult`;
-- `stance`: `balanced` or `adversarial`;
-- `objective`, `question`, and optional `constraints`;
-- `cwd`: the absolute project directory Claude may inspect;
-- `materials`: inline text or file paths.
-
-Text and path materials are hashed and copied into a private receipt snapshot.
-Claude may also inspect relevant files under the supplied project directory.
-Do not submit secrets, personal data, or material you are not allowed to share.
-
-## Persistence and limits
-
-Receipts live under `~/.local/state/second-look` by default, or
-`SECOND_LOOK_DATA_DIR` when set. Directories use mode `0700` and files use
-`0600`. Each receipt stores its request, material snapshots, attempt output,
-errors, and final answer. Claude Code also persists its session transcript so
-the same conversation can resume. Codex, Claude Code, and the configured model
-provider may have their own retention policies.
-
-Configuration:
-
-- `SECOND_LOOK_DATA_DIR`
-- `SECOND_LOOK_TIMEOUT_SECONDS` (default `900`)
-- `SECOND_LOOK_MAX_INPUT_BYTES` (default `2000000`)
-- `SECOND_LOOK_CLAUDE_BIN` (default `claude`)
-
-Plan mode is a Claude Code permission policy, not an operating-system sandbox.
-The current implementation intentionally favors a capable reviewer over a
-packet-only sandbox.
-
-## Test
+## 开发与测试
 
 ```bash
 python3 -m unittest discover -s tests -v
 python3 /path/to/skill-creator/scripts/quick_validate.py skills/second-look
 python3 /path/to/plugin-creator/scripts/validate_plugin.py .
 ```
+
+SecondLook 是独立项目，与 OpenAI 或 Anthropic 没有隶属或背书关系。Codex、Claude 和 Claude Code 是其各自所有者的商标。
