@@ -57,6 +57,25 @@ reviewer instructions. Supply the actual project `cwd`: Claude may independently
 inspect relevant workspace files and use its normal tools, including web search,
 but Plan mode prevents it from editing the project.
 
+Match the material scope to the request:
+
+- For a focused review of named files, keep using `text` or `path` materials.
+- When the user asks to review an entire directory, package, module, or other
+  complete file scope, submit one `directory` material with explicit `include`
+  and `exclude` patterns and `must_review: true`. Let SecondLook freeze the
+  authoritative manifest; do not manually approximate a complete directory
+  with a few `path` materials.
+- State meaningful exclusions in the question. If a complete requested scope
+  cannot be supplied, narrow the claim or stop rather than presenting a partial
+  review as complete.
+
+Ask for lossless concision: preserve every distinct, relevant finding, option,
+qualification, and supporting reason; put the most important points first;
+remove repetition and compress wording only. Completeness takes priority over
+brevity. Do not set a top N, token target, `maxItems`, `maxLength`, or a public
+verbosity parameter, and never narrow the input materials to meet an output
+target.
+
 ## Use the MCP tools
 
 1. Call `invoke` once with `mode: review` or `mode: consult` and the neutral
@@ -65,7 +84,26 @@ but Plan mode prevents it from editing the project.
    recoverable same-session continuation itself.
 3. Call `read` to obtain the canonical raw response. If it returns a cursor,
    continue reading until complete without paraphrasing intermediate content.
-4. Call `cancel` if the user changes direction or asks to stop.
+4. Inspect the answer's top-level `review_outcome`, not only the receipt
+   `state`. `state: succeeded` means the answer was sealed; it does not by
+   itself mean a required scope was reviewed completely.
+5. Call `cancel` if the user changes direction or asks to stop.
+
+Interpret `review_outcome` as follows:
+
+- `complete`: adjudicate the review normally.
+- `incomplete_review`: use `effective_conclusion: cannot_judge`; defer every
+  reviewer item and treat it only as a lead for later verification, not as a
+  material conclusion.
+- `not_declared`: no complete required directory scope was declared; adjudicate
+  only within the explicitly supplied scope and do not describe it as a whole-
+  package review.
+- absent: this is a legacy v0.2 answer; treat it like `not_declared` and never
+  infer complete package coverage from the receipt state.
+
+Any coverage value that is not an exact ID from the frozen directory manifest
+also makes a required review incomplete. Do not repair or reinterpret an
+annotated, shortened, or otherwise ambiguous coverage value on Claude's behalf.
 
 The worker may automatically continue an interrupted or malformed Claude turn
 in the exact same session up to three times. Do not start a fresh replacement,

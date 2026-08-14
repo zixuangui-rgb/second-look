@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -17,13 +19,14 @@ from second_look.claude import (
     build_command,
     build_initial_prompt,
     build_resume_prompt,
+    enumerate_directory_material,
     is_recoverable_failure,
     parse_output,
     preflight_claude,
 )
 from second_look.receipts import ReceiptError, ReceiptStore, ResumeLimitError
 
-DEFAULT_TIMEOUT_SECONDS = 900
+DEFAULT_TIMEOUT_SECONDS = 1800
 HEARTBEAT_SECONDS = 1.0
 POLL_SECONDS = 0.1
 
@@ -80,16 +83,25 @@ def _copy_private(
     digest = hashlib.sha256()
     size_bytes = 0
     last_check = time.monotonic()
-    descriptor = os.open(
-        destination,
-        os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-        0o600,
-    )
+    source_flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        source_flags |= os.O_NOFOLLOW
+    source_descriptor = -1
+    descriptor = -1
     try:
+        source_descriptor = os.open(source, source_flags)
+        if not stat.S_ISREG(os.fstat(source_descriptor).st_mode):
+            raise OSError(f"Material is not a regular file: {source}")
+        descriptor = os.open(
+            destination,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            0o600,
+        )
         with (
-            source.open("rb") as input_stream,
+            os.fdopen(source_descriptor, "rb") as input_stream,
             os.fdopen(descriptor, "wb") as output_stream,
         ):
+            source_descriptor = -1
             descriptor = -1
             for chunk in iter(lambda: input_stream.read(1024 * 1024), b""):
                 output_stream.write(chunk)
@@ -104,6 +116,8 @@ def _copy_private(
             output_stream.flush()
             os.fsync(output_stream.fileno())
     finally:
+        if source_descriptor >= 0:
+            os.close(source_descriptor)
         if descriptor >= 0:
             os.close(descriptor)
     return size_bytes, digest.hexdigest()
@@ -122,6 +136,101 @@ def _snapshot_materials(
     prompt_materials: list[dict[str, Any]] = []
     add_dirs = {str(inputs)}
     for index, material in enumerate(request["materials"]):
+        if material["kind"] == "directory":
+            source_root = Path(material["path"])
+            destination_root = inputs / f"{index:02d}"
+            try:
+                current = enumerate_directory_material(
+                    source_root, material["include"], material["exclude"]
+                )
+                if any(
+                    current[key] != material[key]
+                    for key in ("files", "total_bytes", "manifest_sha256")
+                ):
+                    raise SecondLookError(
+                        f"Directory material changed before review: {material['name']}",
+                        code="MATERIAL_CHANGED",
+                    )
+                destination_root.mkdir(mode=0o700)
+                for file in material["files"]:
+                    relative_path = Path(*file["path"].split("/"))
+                    destination = destination_root / relative_path
+                    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    size_bytes, digest = _copy_private(
+                        source_root / relative_path,
+                        destination,
+                        store,
+                        receipt_id,
+                    )
+                    if size_bytes != file["size_bytes"] or digest != file["sha256"]:
+                        raise SecondLookError(
+                            f"Directory material changed before review: "
+                            f"{material['name']}/{file['path']}",
+                            code="MATERIAL_CHANGED",
+                        )
+                after_copy = enumerate_directory_material(
+                    source_root, material["include"], material["exclude"]
+                )
+                if any(
+                    after_copy[key] != material[key]
+                    for key in ("files", "total_bytes", "manifest_sha256")
+                ):
+                    raise SecondLookError(
+                        f"Directory material changed while it was being frozen: "
+                        f"{material['name']}",
+                        code="MATERIAL_CHANGED",
+                    )
+            except SecondLookError as exc:
+                if exc.code == "MATERIAL_CHANGED":
+                    raise
+                raise SecondLookError(
+                    f"Directory material changed or became unreadable before review: "
+                    f"{material['name']}",
+                    code="MATERIAL_CHANGED",
+                ) from exc
+            except OSError as exc:
+                raise SecondLookError(
+                    f"Directory material changed or became unreadable before review: "
+                    f"{material['name']}",
+                    code="MATERIAL_CHANGED",
+                ) from exc
+            if store.is_cancel_requested(receipt_id):
+                raise SecondLookError("Cancelled by caller", code="CANCELLED")
+            manifest_path = inputs / f"{index:02d}.manifest.json"
+            manifest_document = {
+                "name": material["name"],
+                "snapshot_root": str(destination_root),
+                "files": material["files"],
+                "coverage_ids": [
+                    f"{material['name']}/{file['path']}" for file in material["files"]
+                ],
+                "total_bytes": material["total_bytes"],
+                "manifest_sha256": material["manifest_sha256"],
+            }
+            _write_private(
+                manifest_path,
+                json.dumps(
+                    manifest_document,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+            )
+            prompt_materials.append(
+                {
+                    "name": material["name"],
+                    "kind": "directory",
+                    "snapshot_root": str(destination_root),
+                    "include": material["include"],
+                    "exclude": material["exclude"],
+                    "must_review": material["must_review"],
+                    "manifest_path": str(manifest_path),
+                    "file_count": len(material["files"]),
+                    "total_bytes": material["total_bytes"],
+                    "manifest_sha256": material["manifest_sha256"],
+                }
+            )
+            continue
         suffix = ""
         source: Path | None = None
         if material["kind"] == "path":
@@ -167,6 +276,64 @@ def _snapshot_materials(
             }
         )
     return prompt_materials, sorted(add_dirs)
+
+
+def _review_semantics(
+    request: dict[str, Any], response: dict[str, Any]
+) -> tuple[str, str | None, dict[str, Any]]:
+    """Derive review completeness without altering Claude's raw response."""
+    required_materials = [
+        material
+        for material in request["materials"]
+        if material["kind"] == "directory" and material["must_review"]
+    ]
+    required = sorted(
+        f"{material['name']}/{file['path']}"
+        for material in required_materials
+        for file in material["files"]
+    )
+    manifests = [
+        {
+            "name": material["name"],
+            "files": len(material["files"]),
+            "manifest_sha256": material["manifest_sha256"],
+        }
+        for material in required_materials
+    ]
+    if request["mode"] != "review" or not required_materials:
+        return (
+            "not_declared",
+            response.get("conclusion") if request["mode"] == "review" else None,
+            {
+                "required": [],
+                "reviewed": [],
+                "missing": [],
+                "unexpected": [],
+                "complete": None,
+                "manifests": [],
+            },
+        )
+
+    coverage = response["coverage"]
+    reported_reviewed = set(coverage["reviewed"])
+    reported_not_reviewed = set(coverage["not_reviewed"])
+    required_set = set(required)
+    verified_reviewed = sorted(required_set & reported_reviewed - reported_not_reviewed)
+    missing = sorted(required_set - set(verified_reviewed))
+    unexpected = sorted((reported_reviewed | reported_not_reviewed) - required_set)
+    complete = not missing and not unexpected
+    return (
+        "complete" if complete else "incomplete_review",
+        response["conclusion"] if complete else "cannot_judge",
+        {
+            "required": required,
+            "reviewed": verified_reviewed,
+            "missing": missing,
+            "unexpected": unexpected,
+            "complete": complete,
+            "manifests": manifests,
+        },
+    )
 
 
 class Worker:
@@ -488,8 +655,14 @@ class Worker:
             )
             return "terminal"
 
+        review_outcome, effective_conclusion, verified_coverage = _review_semantics(
+            request, answer
+        )
         answer_document = {
             "mode": request["mode"],
+            "review_outcome": review_outcome,
+            "effective_conclusion": effective_conclusion,
+            "verified_coverage": verified_coverage,
             "response": answer,
             "provenance": {
                 "requested_model": "opus",

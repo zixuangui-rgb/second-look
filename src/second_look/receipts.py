@@ -397,7 +397,56 @@ class ReceiptStore:
             row = self._fetch_receipt(connection, receipt_id)
         finally:
             connection.close()
-        return self._public_status(row)
+        status = self._public_status(row)
+        if row["state"] == "succeeded" and "answer" in status:
+            try:
+                document = self._verified_answer_document(row)
+            except ReceiptError as exc:
+                status["answer"]["available"] = False
+                status["answer"]["integrity"] = "unavailable"
+                status["answer"]["integrity_error_code"] = type(exc).__name__
+                return status
+            status["answer"]["available"] = True
+            status["answer"]["integrity"] = "verified"
+            outcome = document.get("review_outcome")
+            effective = document.get("effective_conclusion")
+            coverage = document.get("verified_coverage")
+            if isinstance(outcome, str):
+                status["answer"]["review_outcome"] = outcome
+                status["answer"]["effective_conclusion"] = effective
+            if isinstance(coverage, dict):
+                required = coverage.get("required")
+                reviewed = coverage.get("reviewed")
+                missing = coverage.get("missing")
+                unexpected = coverage.get("unexpected", [])
+                if all(
+                    isinstance(item, list)
+                    for item in (required, reviewed, missing, unexpected)
+                ):
+                    status["answer"]["verified_coverage"] = {
+                        "required": len(required),
+                        "reviewed": len(reviewed),
+                        "missing": len(missing),
+                        "unexpected": len(unexpected),
+                        "complete": coverage.get("complete"),
+                    }
+        return status
+
+    def _verified_answer_document(self, row: sqlite3.Row) -> dict[str, Any]:
+        answer_path = self._receipt_directory(row["receipt_id"]) / "answer.json"
+        try:
+            answer_bytes = answer_path.read_bytes()
+            answer_text = answer_bytes.decode("utf-8")
+            document = json.loads(answer_text)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ReceiptError(f"cannot read sealed answer: {exc}") from exc
+        if hashlib.sha256(answer_bytes).hexdigest() != row["answer_sha256"]:
+            raise StateConflictError("sealed answer hash does not match the receipt")
+        if len(answer_text) != row["answer_chars"]:
+            raise StateConflictError("sealed answer length does not match the receipt")
+        if not isinstance(document, dict):
+            raise StateConflictError("sealed answer document is not an object")
+        return document
 
     @staticmethod
     def _public_status(row: sqlite3.Row) -> dict[str, Any]:

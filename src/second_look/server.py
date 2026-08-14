@@ -56,6 +56,32 @@ def _material_schema() -> dict[str, Any]:
                 },
                 "required": ["kind", "path"],
             },
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "kind": {"const": "directory"},
+                    "path": {"type": "string", "minLength": 1},
+                    "label": {"type": "string", "minLength": 1},
+                    "include": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "string", "minLength": 1},
+                        "default": ["**/*"],
+                    },
+                    "exclude": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 1},
+                        "default": [],
+                    },
+                    "must_review": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Require complete coverage in review mode.",
+                    },
+                },
+                "required": ["kind", "path"],
+            },
         ]
     }
 

@@ -138,7 +138,82 @@ class SkillContractTests(unittest.TestCase):
         )
         self.assertIn("Do not change artifacts merely because", self.instructions)
 
-    def test_plugin_manifest_and_mcp_paths_match_v020(self) -> None:
+    def test_skill_selects_scope_and_fails_closed_on_incomplete_review(self) -> None:
+        for phrase in (
+            "focused review of named files",
+            "`text` or `path` materials",
+            "entire directory, package, module",
+            "one `directory` material",
+            "`must_review: true`",
+            "authoritative manifest",
+            "top-level `review_outcome`",
+            "`incomplete_review`",
+            "`effective_conclusion: cannot_judge`",
+            "defer every reviewer item",
+            "legacy v0.2 answer",
+            "exact ID from the frozen directory manifest",
+        ):
+            self.assertIn(phrase, self.normalized)
+
+        variants = server.INVOKE_SCHEMA["properties"]["materials"]["items"]["oneOf"]
+        directory = next(
+            variant
+            for variant in variants
+            if variant["properties"]["kind"].get("const") == "directory"
+        )
+        self.assertEqual(directory["required"], ["kind", "path"])
+        self.assertEqual(
+            set(directory["properties"]),
+            {"kind", "path", "label", "include", "exclude", "must_review"},
+        )
+        self.assertFalse(directory["properties"]["must_review"]["default"])
+
+    def test_skill_requires_lossless_concision_without_public_budget_knobs(
+        self,
+    ) -> None:
+        for phrase in (
+            "lossless concision",
+            "preserve every distinct, relevant finding",
+            "remove repetition and compress wording only",
+            "Completeness takes priority over brevity",
+            "Do not set a top N, token target, `maxItems`, `maxLength`",
+            "never narrow the input materials",
+        ):
+            self.assertIn(phrase, self.normalized)
+
+        public_properties = server.INVOKE_SCHEMA["properties"]
+        for unsupported_parameter in (
+            "verbosity",
+            "output_budget",
+            "output_tokens",
+            "max_output_tokens",
+        ):
+            self.assertNotIn(unsupported_parameter, public_properties)
+
+        def assert_no_output_length_limit(value: object) -> None:
+            if isinstance(value, dict):
+                self.assertNotIn("maxItems", value)
+                self.assertNotIn("maxLength", value)
+                for nested in value.values():
+                    assert_no_output_length_limit(nested)
+            elif isinstance(value, list):
+                for nested in value:
+                    assert_no_output_length_limit(nested)
+
+        assert_no_output_length_limit(claude.REVIEW_SCHEMA)
+        assert_no_output_length_limit(claude.CONSULT_SCHEMA)
+
+        policy = " ".join(claude.REVIEWER_POLICY.split())
+        for phrase in (
+            "Preserve every distinct, relevant",
+            "Put the most important points first",
+            "Remove repetition and compress wording only",
+            "do not omit content for brevity",
+            "Completeness takes priority over brevity",
+        ):
+            self.assertIn(phrase, policy)
+
+    def test_plugin_manifest_and_mcp_paths_match_v030(self) -> None:
         manifest = json.loads(
             (ROOT / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8")
         )
@@ -146,7 +221,7 @@ class SkillContractTests(unittest.TestCase):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
         self.assertEqual(manifest["name"], "second-look")
-        self.assertEqual(manifest["version"], "0.2.0")
+        self.assertEqual(manifest["version"], "0.3.0")
         self.assertEqual(manifest["version"], __version__)
         self.assertEqual(manifest["version"], project["project"]["version"])
         self.assertEqual(manifest["skills"], "./skills/")
@@ -160,7 +235,14 @@ class SkillContractTests(unittest.TestCase):
         self.assertEqual(config["command"], "python3")
         self.assertEqual(config["args"], ["-m", "second_look.server"])
         self.assertEqual(config["cwd"], ".")
-        self.assertEqual(config["env"], {"PYTHONPATH": "./src"})
+        self.assertEqual(
+            config["env"],
+            {
+                "PYTHONPATH": "./src",
+                "SECOND_LOOK_TIMEOUT_SECONDS": "1800",
+            },
+        )
+        self.assertEqual(worker.DEFAULT_TIMEOUT_SECONDS, 1800)
         plugin_cwd = (ROOT / config["cwd"]).resolve()
         self.assertEqual(plugin_cwd, ROOT.resolve())
         self.assertTrue((plugin_cwd / config["env"]["PYTHONPATH"]).is_dir())

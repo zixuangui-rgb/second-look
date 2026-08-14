@@ -195,6 +195,59 @@ class ReceiptStoreTests(unittest.TestCase):
                 break
         self.assertEqual("".join(chunks), raw)
 
+    def test_status_exposes_sealed_review_semantics_without_schema_change(self) -> None:
+        receipt_id = self.reserve()["receipt_id"]
+        self.store.seal_answer(
+            receipt_id,
+            {
+                "review_outcome": "incomplete_review",
+                "effective_conclusion": "cannot_judge",
+                "verified_coverage": {
+                    "required": ["package/a.py", "package/b.py"],
+                    "reviewed": ["package/a.py"],
+                    "missing": ["package/b.py"],
+                    "unexpected": ["package/b.py (unreadable)"],
+                    "complete": False,
+                },
+                "response": {"conclusion": "concerns_found"},
+            },
+        )
+
+        status = ReceiptStore(self.root).status(receipt_id)
+
+        self.assertEqual(status["state"], "succeeded")
+        self.assertTrue(status["answer"]["available"])
+        self.assertEqual(status["answer"]["review_outcome"], "incomplete_review")
+        self.assertEqual(status["answer"]["effective_conclusion"], "cannot_judge")
+        self.assertEqual(
+            status["answer"]["verified_coverage"],
+            {
+                "required": 2,
+                "reviewed": 1,
+                "missing": 1,
+                "unexpected": 1,
+                "complete": False,
+            },
+        )
+
+    def test_status_survives_missing_answer_but_read_remains_strict(self) -> None:
+        receipt_id = self.reserve()["receipt_id"]
+        self.store.seal_answer(receipt_id, {"answer": "sealed"})
+        answer_path = self.root / "receipts" / receipt_id / "answer.json"
+        answer_path.unlink()
+
+        status = self.store.status(receipt_id)
+
+        self.assertEqual(status["state"], "succeeded")
+        self.assertFalse(status["answer"]["available"])
+        self.assertEqual(status["answer"]["integrity"], "unavailable")
+        self.assertEqual(status["answer"]["integrity_error_code"], "ReceiptError")
+        with self.assertRaisesRegex(ReceiptError, "cannot read sealed answer"):
+            self.store.read_answer(receipt_id)
+        replay = self.reserve()
+        self.assertEqual(replay["receipt_id"], receipt_id)
+        self.assertFalse(replay["created"])
+
     def test_seal_is_idempotent_but_rejects_different_answer(self) -> None:
         receipt_id = self.reserve()["receipt_id"]
         first = self.store.seal_answer(receipt_id, {"answer": 1})

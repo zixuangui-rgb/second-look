@@ -97,6 +97,43 @@ class IntegrationHarness(unittest.TestCase):
         self.assertTrue(self.store.claim_dispatch(receipt["receipt_id"]))
         return self.store.status(receipt["receipt_id"])
 
+    def reserve_directory(
+        self,
+        invocation_id: str,
+        directory: Path,
+        *,
+        must_review: bool = True,
+    ) -> dict[str, object]:
+        request = validate_request(
+            {
+                "invocation_id": invocation_id,
+                "mode": "review",
+                "stance": "balanced",
+                "objective": "Review the complete package",
+                "question": "Are there material problems?",
+                "constraints": [],
+                "cwd": str(self.project),
+                "materials": [
+                    {
+                        "kind": "directory",
+                        "path": str(directory),
+                        "label": "target-package",
+                        "include": ["**/*.py"],
+                        "exclude": [],
+                        "must_review": must_review,
+                    }
+                ],
+            }
+        )
+        receipt = self.store.reserve(
+            request["invocation_id"],
+            request,
+            purpose=request["mode"],
+            cwd=request["cwd"],
+        )
+        self.assertTrue(self.store.claim_dispatch(receipt["receipt_id"]))
+        return self.store.status(receipt["receipt_id"])
+
     def fake_calls(self, kind: str = "provider") -> list[sqlite3.Row]:
         database = self.fake_state / "calls.sqlite3"
         if not database.exists():
@@ -136,6 +173,158 @@ class IntegrationHarness(unittest.TestCase):
 
 
 class WorkerIntegrationTests(IntegrationHarness):
+    def test_directory_material_preserves_structure_and_writes_manifest(self) -> None:
+        package = self.project / "package"
+        (package / "src").mkdir(parents=True)
+        (package / "src" / "encoder.py").write_text("SAFE = True\n")
+        (package / "evaluate.py").write_text("assert SAFE\n")
+        self.write_plan(
+            [
+                {
+                    "action": "success",
+                    "coverage": {
+                        "reviewed": [
+                            "target-package/evaluate.py",
+                            "target-package/src/encoder.py",
+                        ],
+                        "not_reviewed": [],
+                    },
+                }
+            ]
+        )
+        receipt = self.reserve_directory("directory-snapshot", package)
+
+        self.assertEqual(Worker(self.store, receipt["receipt_id"]).run(), 0)
+
+        inputs = self.data_dir / "receipts" / receipt["receipt_id"] / "inputs"
+        self.assertEqual((inputs / "00" / "evaluate.py").read_text(), "assert SAFE\n")
+        self.assertEqual(
+            (inputs / "00" / "src" / "encoder.py").read_text(), "SAFE = True\n"
+        )
+        manifest = json.loads((inputs / "00.manifest.json").read_text())
+        self.assertEqual(
+            [item["path"] for item in manifest["files"]],
+            ["evaluate.py", "src/encoder.py"],
+        )
+        self.assertEqual(
+            manifest["coverage_ids"],
+            [
+                "target-package/evaluate.py",
+                "target-package/src/encoder.py",
+            ],
+        )
+        answer = json.loads(self.store.read_answer(receipt["receipt_id"])["chunk"])
+        self.assertEqual(answer["review_outcome"], "complete")
+        self.assertEqual(answer["effective_conclusion"], "no_material_concerns")
+        status = self.store.status(receipt["receipt_id"])
+        self.assertEqual(status["answer"]["review_outcome"], "complete")
+        self.assertEqual(status["answer"]["verified_coverage"]["missing"], 0)
+
+    def test_directory_changes_fail_closed_before_claude(self) -> None:
+        for change in ("rewrite", "add", "delete", "symlink"):
+            with self.subTest(change=change):
+                package = self.project / change
+                package.mkdir()
+                source = package / "main.py"
+                source.write_text("before\n")
+                self.write_plan([{"action": "success"}])
+                receipt = self.reserve_directory(f"directory-{change}", package)
+                if change == "rewrite":
+                    source.write_text("changed")  # Same byte length.
+                elif change == "add":
+                    (package / "added.py").write_text("new\n")
+                elif change == "delete":
+                    source.unlink()
+                else:
+                    source.unlink()
+                    outside = self.root / "outside.py"
+                    outside.write_text("outside\n")
+                    try:
+                        source.symlink_to(outside)
+                    except (NotImplementedError, OSError):
+                        self.skipTest("symlinks are unavailable")
+
+                self.assertEqual(Worker(self.store, receipt["receipt_id"]).run(), 1)
+                status = self.store.status(receipt["receipt_id"])
+                self.assertEqual(status["state"], "failed")
+                self.assertEqual(status["error"]["code"], "MATERIAL_CHANGED")
+                self.assertEqual(self.store.attempts(receipt["receipt_id"]), [])
+        self.assertEqual(self.fake_calls(), [])
+
+    def test_missing_required_coverage_is_successfully_sealed_as_incomplete(
+        self,
+    ) -> None:
+        package = self.project / "incomplete"
+        package.mkdir()
+        (package / "evaluate.py").write_text("pass\n")
+        (package / "encoder.py").write_text("pass\n")
+        self.write_plan(
+            [
+                {
+                    "action": "success",
+                    "conclusion": "concerns_found",
+                    "coverage": {
+                        "reviewed": ["target-package/evaluate.py"],
+                        "not_reviewed": ["target-package/encoder.py"],
+                    },
+                }
+            ]
+        )
+        receipt = self.reserve_directory("directory-incomplete", package)
+
+        self.assertEqual(Worker(self.store, receipt["receipt_id"]).run(), 0)
+
+        status = self.store.status(receipt["receipt_id"])
+        self.assertEqual(status["state"], "succeeded")
+        self.assertEqual(status["answer"]["review_outcome"], "incomplete_review")
+        self.assertEqual(status["answer"]["effective_conclusion"], "cannot_judge")
+        answer = json.loads(self.store.read_answer(receipt["receipt_id"])["chunk"])
+        self.assertEqual(answer["response"]["conclusion"], "concerns_found")
+        self.assertEqual(
+            answer["response"]["coverage"]["not_reviewed"],
+            ["target-package/encoder.py"],
+        )
+        self.assertEqual(answer["effective_conclusion"], "cannot_judge")
+        self.assertEqual(
+            answer["verified_coverage"]["missing"],
+            ["target-package/encoder.py"],
+        )
+
+    def test_unrecognized_coverage_value_makes_required_review_incomplete(self) -> None:
+        package = self.project / "ambiguous-coverage"
+        package.mkdir()
+        (package / "evaluate.py").write_text("pass\n")
+        (package / "encoder.py").write_text("pass\n")
+        self.write_plan(
+            [
+                {
+                    "action": "success",
+                    "conclusion": "concerns_found",
+                    "coverage": {
+                        "reviewed": [
+                            "target-package/evaluate.py",
+                            "target-package/encoder.py",
+                        ],
+                        "not_reviewed": ["target-package/encoder.py (unreadable)"],
+                    },
+                }
+            ]
+        )
+        receipt = self.reserve_directory("directory-ambiguous-coverage", package)
+
+        self.assertEqual(Worker(self.store, receipt["receipt_id"]).run(), 0)
+
+        answer = json.loads(self.store.read_answer(receipt["receipt_id"])["chunk"])
+        self.assertEqual(answer["review_outcome"], "incomplete_review")
+        self.assertEqual(answer["effective_conclusion"], "cannot_judge")
+        self.assertEqual(answer["verified_coverage"]["missing"], [])
+        self.assertEqual(
+            answer["verified_coverage"]["unexpected"],
+            ["target-package/encoder.py (unreadable)"],
+        )
+        status = self.store.status(receipt["receipt_id"])
+        self.assertEqual(status["answer"]["verified_coverage"]["unexpected"], 1)
+
     def test_cancel_before_initial_attempt_finishes_cancelled(self) -> None:
         self.write_plan([{"action": "success", "summary": "must not run"}])
         receipt = self.reserve("cancel-before-initial-attempt")

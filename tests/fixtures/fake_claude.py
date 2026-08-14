@@ -285,12 +285,15 @@ def _response(
             "uncertainties": [],
             "next_checks": [],
         }
+    coverage = step.get("coverage", {"reviewed": ["fake-artifact"], "not_reviewed": []})
+    if not isinstance(coverage, dict):
+        raise TypeError("success coverage must be an object")
     return {
         "conclusion": step.get("conclusion", "no_material_concerns"),
         "summary": summary,
         "findings": [],
         "uncertainties": [],
-        "coverage": {"reviewed": ["fake-artifact"], "not_reviewed": []},
+        "coverage": coverage,
     }
 
 

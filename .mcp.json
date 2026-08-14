@@ -8,7 +8,8 @@
       ],
       "cwd": ".",
       "env": {
-        "PYTHONPATH": "./src"
+        "PYTHONPATH": "./src",
+        "SECOND_LOOK_TIMEOUT_SECONDS": "1800"
       }
     }
   }
